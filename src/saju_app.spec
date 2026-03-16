@@ -11,11 +11,11 @@ block_cipher = None
 spec_dir = os.path.dirname(os.path.abspath(SPEC))
 
 a = Analysis(
-    ['selectSaju/main.py'],
-    pathex=[os.path.join(spec_dir, 'src')],
+    [os.path.join(spec_dir, 'entry.py')],
+    pathex=[spec_dir],
     binaries=[],
     datas=[
-        (os.path.join(spec_dir, 'selectSaju/templates'), 'selectSaju/templates'),
+        (os.path.join(spec_dir, 'selectSaju', 'templates'), 'selectSaju/templates'),
     ],
     hiddenimports=['selectSaju', 'openpyxl'],
     hookspath=[],

@@ -62,7 +62,7 @@ class SajuApp:
         self.label_output_dir = tk.Label(
             frame_output,
             text=self.output_dir or "(미설정)",
-            fg="white",
+            fg="black",
             wraplength=400,
             justify=tk.LEFT,
         )
@@ -70,6 +70,9 @@ class SajuApp:
         tk.Button(
             frame_output, text="변경", command=self._select_output_dir, width=10
         ).pack(side=tk.LEFT)
+        tk.Button(
+            frame_output, text="폴더 열기", command=self._open_output_dir, width=10
+        ).pack(side=tk.LEFT, padx=(5, 0))
 
         # 파일명 입력
         frame_filename = tk.Frame(self.root)
@@ -83,9 +86,7 @@ class SajuApp:
         # URL 입력
         frame_url_label = tk.Frame(self.root)
         frame_url_label.pack(fill=tk.X, padx=10, pady=(10, 2))
-        tk.Label(frame_url_label, text="URL 입력 (한 줄에 하나씩):").pack(
-            side=tk.LEFT
-        )
+        tk.Label(frame_url_label, text="URL 입력:").pack(side=tk.LEFT)
 
         self.text_urls = scrolledtext.ScrolledText(self.root, height=8)
         self.text_urls.pack(fill=tk.BOTH, padx=10, pady=(0, 5), expand=True)
@@ -110,6 +111,13 @@ class SajuApp:
         tk.Label(self.root, text="처리 로그:").pack(anchor=tk.W, padx=10, pady=(5, 2))
         self.text_log = scrolledtext.ScrolledText(self.root, height=8, state=tk.DISABLED)
         self.text_log.pack(fill=tk.BOTH, padx=10, pady=(0, 10), expand=True)
+
+    def _open_output_dir(self):
+        """저장 폴더를 파일 탐색기로 열기."""
+        if self.output_dir and os.path.isdir(self.output_dir):
+            os.startfile(self.output_dir)
+        else:
+            messagebox.showwarning("경고", "저장 폴더가 설정되지 않았거나 존재하지 않습니다.")
 
     def _select_output_dir(self):
         """저장 폴더 선택."""
