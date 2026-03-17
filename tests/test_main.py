@@ -2,36 +2,29 @@
 
 import pytest
 from selectSaju.fill_saju import (
-    date_to_excel_serial,
+    date_to_datetime,
     parse_saju_data,
 )
 
 
-class TestDateToExcelSerial:
-    """Test date_to_excel_serial function."""
+class TestDateToDatetime:
+    """Test date_to_datetime function."""
 
-    def test_base_date(self):
-        """Test conversion for base date (1899-12-30)."""
-        # Excel base date is 1899-12-30
-        result = date_to_excel_serial(1899, 12, 30)
-        assert result == 0
-
-    def test_day_after_base(self):
-        """Test conversion for day after base date."""
-        result = date_to_excel_serial(1899, 12, 31)
-        assert result == 1
-
-    def test_modern_date(self):
-        """Test conversion for a modern date."""
-        # 2000-01-01 should be 36526
-        result = date_to_excel_serial(2000, 1, 1)
-        assert result == 36526
+    def test_returns_datetime(self):
+        """Test that it returns a datetime object."""
+        from datetime import datetime
+        result = date_to_datetime(2000, 1, 1)
+        assert isinstance(result, datetime)
+        assert result.year == 2000
+        assert result.month == 1
+        assert result.day == 1
 
     def test_leap_year(self):
         """Test conversion for leap year date."""
-        result = date_to_excel_serial(2000, 2, 29)
-        assert isinstance(result, int)
-        assert result > 0
+        from datetime import datetime
+        result = date_to_datetime(2000, 2, 29)
+        assert isinstance(result, datetime)
+        assert result.day == 29
 
 
 class TestParseSajuData:

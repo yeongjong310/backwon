@@ -9,7 +9,7 @@ from importlib import resources
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext
 
-from .fill_saju import date_to_excel_serial, fetch_html, fill_excel, parse_saju_data
+from .fill_saju import fetch_html, fill_excel, parse_saju_data
 
 # 설정 파일 경로
 CONFIG_FILE = Path.home() / ".saju_app_config.json"

@@ -1,10 +1,11 @@
 import re
+import shutil
 import urllib.request
-from copy import copy
-from datetime import datetime, timedelta
-from importlib import resources
-
-import openpyxl
+import xml.etree.ElementTree as ET
+import zipfile
+from datetime import datetime
+from io import BytesIO
+from xml.sax.saxutils import escape
 
 
 def fetch_html(url: str) -> str:
@@ -34,7 +35,12 @@ def fetch_html(url: str) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
-def date_to_excel_serial(year: int, month: int, day: int) -> int:
+def date_to_datetime(year: int, month: int, day: int) -> datetime:
+    """날짜를 datetime 객체로 변환."""
+    return datetime(year, month, day)
+
+
+def _date_to_serial(year: int, month: int, day: int) -> int:
     """날짜를 Excel 시리얼 번호로 변환."""
     base = datetime(1899, 12, 30)
     target = datetime(year, month, day)
@@ -88,10 +94,12 @@ def parse_saju_data(html: str) -> dict:
         # 행 3: 사주 천간/지지 (辛<br>未 형태)
         row3_tds = re.findall(r"<td[^>]*>(.*?)</td>", rows[3], re.DOTALL)
         saju_cols = []
-        for td in row3_tds:
+        for td in row3_tds[:4]:
             parts = re.findall(r"[\u4e00-\u9fff]", td)
             if len(parts) == 2:
                 saju_cols.append(f"{parts[0]}\n{parts[1]}")
+            else:
+                saju_cols.append("")
         # 순서: 時, 日, 月, 年
         data[prefix + "saju_si"] = saju_cols[0] if len(saju_cols) > 0 else ""
         data[prefix + "saju_il"] = saju_cols[1] if len(saju_cols) > 1 else ""
@@ -125,125 +133,171 @@ def parse_saju_data(html: str) -> dict:
     return data
 
 
+# ---------------------------------------------------------------------------
+# XML 직접 조작 방식의 fill_excel
+# openpyxl load/save가 보더, 셀 타입 등을 변경하는 문제를 회피
+# ---------------------------------------------------------------------------
+
+_SS_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+
+def _parse_shared_strings(xml_bytes: bytes) -> tuple[ET.Element, list[str]]:
+    """sharedStrings.xml 파싱 → (root element, 문자열 리스트)."""
+    ET.register_namespace("", _SS_NS)
+    root = ET.fromstring(xml_bytes)
+    strings = []
+    for si in root.findall(f"{{{_SS_NS}}}si"):
+        t = si.find(f"{{{_SS_NS}}}t")
+        strings.append(t.text if t is not None else "")
+    return root, strings
+
+
+def _add_shared_string(root: ET.Element, strings: list[str], text: str) -> int:
+    """공유 문자열 추가, 이미 있으면 기존 인덱스 반환."""
+    if text in strings:
+        return strings.index(text)
+    idx = len(strings)
+    strings.append(text)
+    si = ET.SubElement(root, f"{{{_SS_NS}}}si")
+    t = ET.SubElement(si, f"{{{_SS_NS}}}t")
+    if text and (text[0] == " " or text[-1] == " " or "\n" in text):
+        t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    t.text = text
+    # count, uniqueCount 업데이트
+    root.set("count", str(int(root.get("count", "0")) + 1))
+    root.set("uniqueCount", str(len(strings)))
+    return idx
+
+
+def _set_cell_in_xml(sheet_xml: str, coord: str, value, shared_strings=None, ss_root=None, ss_list=None) -> str:
+    """sheet1.xml 문자열에서 특정 셀의 값을 교체.
+
+    value가 str이면 shared string으로, int/float이면 숫자로 설정.
+    """
+    # 셀 찾기: <c r="A2" ...>...</c> 또는 <c r="A2" ... />
+    cell_pattern = re.compile(
+        rf'(<c\s+r="{re.escape(coord)}"[^>]*?)(/>|>(.*?)</c>)',
+        re.DOTALL,
+    )
+    match = cell_pattern.search(sheet_xml)
+    if not match:
+        return sheet_xml
+
+    tag_open = match.group(1)  # <c r="A2" s="48" t="s"
+    # 기존 속성에서 t="..." 제거
+    tag_clean = re.sub(r'\s+t="[^"]*"', "", tag_open)
+
+    if isinstance(value, str):
+        # shared string 방식
+        idx = _add_shared_string(ss_root, ss_list, value)
+        new_cell = f'{tag_clean} t="s"><v>{idx}</v></c>'
+    elif isinstance(value, (int, float)):
+        new_cell = f'{tag_clean}><v>{value}</v></c>'
+    else:
+        return sheet_xml
+
+    sheet_xml = sheet_xml[: match.start()] + new_cell + sheet_xml[match.end() :]
+    return sheet_xml
+
+
 def fill_excel(template_path: str, output_path: str, data: dict):
-    """template.xlsx 템플릿에 데이터를 채워넣기."""
-    wb = openpyxl.load_workbook(template_path)
-    ws = wb["Sheet1"]
+    """template.xlsx 템플릿에 데이터를 채워넣기 (XML 직접 조작)."""
+    # zip 읽기
+    with zipfile.ZipFile(template_path, "r") as zin:
+        file_data = {}
+        for name in zin.namelist():
+            file_data[name] = zin.read(name)
 
-    # === 왼쪽 (p1 - 김여자) ===
-    # A2: 이름
-    ws["A2"] = data["name1"]
-    # O2: 이름
-    ws["O2"] = data["name2"]
+    # shared strings 파싱
+    ss_root, ss_list = _parse_shared_strings(file_data["xl/sharedStrings.xml"])
 
-    # B3: 양력 날짜 (Excel 시리얼)
-    ws["B3"] = date_to_excel_serial(
-        data["p1_solar_year"], data["p1_solar_month"], data["p1_solar_day"]
-    )
-    # I3: 시
-    ws["I3"] = data["p1_si"]
+    # sheet1.xml을 문자열로
+    sheet_xml = file_data["xl/worksheets/sheet1.xml"].decode("utf-8")
 
-    # B4: 음력 날짜 (Excel 시리얼)
-    ws["B4"] = date_to_excel_serial(
-        data["p1_lunar_year"], data["p1_lunar_month"], data["p1_lunar_day"]
-    )
+    # 셀 값 매핑 구성
+    cell_map = {}
 
-    # 사주 (행 6): A6, C6, E6, G6
-    ws["A6"] = data["p1_saju_si"]
-    ws["C6"] = data["p1_saju_il"]
-    ws["E6"] = data["p1_saju_wol"]
-    ws["G6"] = data["p1_saju_nyeon"]
+    # === 왼쪽 (p1) ===
+    cell_map["A2"] = data["name1"]
+    cell_map["O2"] = data["name2"]
 
-    # 오행 상단 (행 9): A9, C9, E9, G9
-    oh_top = data["p1_oh_top"]
+    cell_map["B3"] = _date_to_serial(data["p1_solar_year"], data["p1_solar_month"], data["p1_solar_day"])
+    cell_map["I3"] = data["p1_si"]
+    cell_map["B4"] = _date_to_serial(data["p1_lunar_year"], data["p1_lunar_month"], data["p1_lunar_day"])
+
+    # 사주
+    cell_map["A6"] = data["p1_saju_si"]
+    cell_map["C6"] = data["p1_saju_il"]
+    cell_map["E6"] = data["p1_saju_wol"]
+    cell_map["G6"] = data["p1_saju_nyeon"]
+
+    # 오행
     for j, col in enumerate(["A", "C", "E", "G"]):
-        if j < len(oh_top):
-            ws[f"{col}9"] = oh_top[j]
+        if j < len(data["p1_oh_top"]):
+            cell_map[f"{col}9"] = data["p1_oh_top"][j]
+        if j < len(data["p1_oh_bot"]):
+            cell_map[f"{col}11"] = data["p1_oh_bot"][j]
 
-    # 오행 하단 (행 11): A11, C11, E11, G11
-    oh_bot = data["p1_oh_bot"]
+    # 육신
     for j, col in enumerate(["A", "C", "E", "G"]):
-        if j < len(oh_bot):
-            ws[f"{col}11"] = oh_bot[j]
+        if j < len(data["p1_yuk_top"]):
+            cell_map[f"{col}13"] = data["p1_yuk_top"][j]
+        if j < len(data["p1_yuk_bot"]):
+            cell_map[f"{col}15"] = data["p1_yuk_bot"][j]
 
-    # 육신 상단 (행 13): A13, C13, E13, G13
-    yuk_top = data["p1_yuk_top"]
-    for j, col in enumerate(["A", "C", "E", "G"]):
-        if j < len(yuk_top):
-            ws[f"{col}13"] = yuk_top[j]
-
-    # 육신 하단 (행 15): A15, C15, E15, G15
-    yuk_bot = data["p1_yuk_bot"]
-    for j, col in enumerate(["A", "C", "E", "G"]):
-        if j < len(yuk_bot):
-            ws[f"{col}15"] = yuk_bot[j]
-
-    # 대운 숫자 (행 17): A~H
-    daeun_nums = data["p1_daeun_nums"]
+    # 대운
     for j, col in enumerate(["A", "B", "C", "D", "E", "F", "G", "H"]):
-        if j < len(daeun_nums):
-            ws[f"{col}17"] = daeun_nums[j]
+        if j < len(data["p1_daeun_nums"]):
+            cell_map[f"{col}17"] = data["p1_daeun_nums"][j]
+        if j < len(data["p1_daeun_ganji"]):
+            cell_map[f"{col}18"] = data["p1_daeun_ganji"][j]
 
-    # 대운 간지 (행 18): A~H
-    daeun_ganji = data["p1_daeun_ganji"]
-    for j, col in enumerate(["A", "B", "C", "D", "E", "F", "G", "H"]):
-        if j < len(daeun_ganji):
-            ws[f"{col}18"] = daeun_ganji[j]
+    # === 오른쪽 (p2) ===
+    cell_map["P3"] = _date_to_serial(data["p2_solar_year"], data["p2_solar_month"], data["p2_solar_day"])
+    cell_map["W3"] = data["p2_si"]
+    cell_map["P4"] = _date_to_serial(data["p2_lunar_year"], data["p2_lunar_month"], data["p2_lunar_day"])
 
-    # === 오른쪽 (p2 - 김남자) ===
-    # P3: 양력 날짜
-    ws["P3"] = date_to_excel_serial(
-        data["p2_solar_year"], data["p2_solar_month"], data["p2_solar_day"]
-    )
-    # W3: 시
-    ws["W3"] = data["p2_si"]
+    cell_map["O6"] = data["p2_saju_si"]
+    cell_map["Q6"] = data["p2_saju_il"]
+    cell_map["S6"] = data["p2_saju_wol"]
+    cell_map["U6"] = data["p2_saju_nyeon"]
 
-    # P4: 음력 날짜
-    ws["P4"] = date_to_excel_serial(
-        data["p2_lunar_year"], data["p2_lunar_month"], data["p2_lunar_day"]
-    )
-
-    # 사주 (행 6): O6, Q6, S6, U6
-    ws["O6"] = data["p2_saju_si"]
-    ws["Q6"] = data["p2_saju_il"]
-    ws["S6"] = data["p2_saju_wol"]
-    ws["U6"] = data["p2_saju_nyeon"]
-
-    # 오행 상단 (행 9): O9, Q9, S9, U9
-    oh_top2 = data["p2_oh_top"]
     for j, col in enumerate(["O", "Q", "S", "U"]):
-        if j < len(oh_top2):
-            ws[f"{col}9"] = oh_top2[j]
+        if j < len(data["p2_oh_top"]):
+            cell_map[f"{col}9"] = data["p2_oh_top"][j]
+        if j < len(data["p2_oh_bot"]):
+            cell_map[f"{col}11"] = data["p2_oh_bot"][j]
 
-    # 오행 하단 (행 11): O11, Q11, S11, U11
-    oh_bot2 = data["p2_oh_bot"]
     for j, col in enumerate(["O", "Q", "S", "U"]):
-        if j < len(oh_bot2):
-            ws[f"{col}11"] = oh_bot2[j]
+        if j < len(data["p2_yuk_top"]):
+            cell_map[f"{col}13"] = data["p2_yuk_top"][j]
+        if j < len(data["p2_yuk_bot"]):
+            cell_map[f"{col}15"] = data["p2_yuk_bot"][j]
 
-    # 육신 상단 (행 13): O13, Q13, S13, U13
-    yuk_top2 = data["p2_yuk_top"]
-    for j, col in enumerate(["O", "Q", "S", "U"]):
-        if j < len(yuk_top2):
-            ws[f"{col}13"] = yuk_top2[j]
-
-    # 육신 하단 (행 15): O15, Q15, S15, U15
-    yuk_bot2 = data["p2_yuk_bot"]
-    for j, col in enumerate(["O", "Q", "S", "U"]):
-        if j < len(yuk_bot2):
-            ws[f"{col}15"] = yuk_bot2[j]
-
-    # 대운 숫자 (행 17): O~V
-    daeun_nums2 = data["p2_daeun_nums"]
     for j, col in enumerate(["O", "P", "Q", "R", "S", "T", "U", "V"]):
-        if j < len(daeun_nums2):
-            ws[f"{col}17"] = daeun_nums2[j]
+        if j < len(data["p2_daeun_nums"]):
+            cell_map[f"{col}17"] = data["p2_daeun_nums"][j]
+        if j < len(data["p2_daeun_ganji"]):
+            cell_map[f"{col}18"] = data["p2_daeun_ganji"][j]
 
-    # 대운 간지 (행 18): O~V
-    daeun_ganji2 = data["p2_daeun_ganji"]
-    for j, col in enumerate(["O", "P", "Q", "R", "S", "T", "U", "V"]):
-        if j < len(daeun_ganji2):
-            ws[f"{col}18"] = daeun_ganji2[j]
+    # 셀 값 적용
+    for coord, value in cell_map.items():
+        sheet_xml = _set_cell_in_xml(
+            sheet_xml, coord, value,
+            ss_root=ss_root, ss_list=ss_list,
+        )
 
-    wb.save(output_path)
+    # shared strings XML 직렬화
+    ss_bytes = ET.tostring(ss_root, encoding="UTF-8", xml_declaration=True)
+
+    # 새 zip 쓰기
+    with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zout:
+        for name in file_data:
+            if name == "xl/worksheets/sheet1.xml":
+                zout.writestr(name, sheet_xml.encode("utf-8"))
+            elif name == "xl/sharedStrings.xml":
+                zout.writestr(name, ss_bytes)
+            else:
+                zout.writestr(name, file_data[name])
+
     print(f"저장 완료: {output_path}")
