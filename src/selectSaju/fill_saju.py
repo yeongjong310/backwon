@@ -218,8 +218,8 @@ def fill_excel(template_path: str, output_path: str, data: dict):
     cell_map = {}
 
     # === 왼쪽 (p1) ===
-    cell_map["A2"] = data["name1"]
-    cell_map["O2"] = data["name2"]
+    cell_map["A2"] = data["name1"] + "님" if data["name1"] else ""
+    cell_map["O2"] = data["name2"] + "님" if data["name2"] else ""
 
     cell_map["B3"] = _date_to_serial(data["p1_solar_year"], data["p1_solar_month"], data["p1_solar_day"])
     cell_map["I3"] = data["p1_si"]
